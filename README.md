@@ -14,19 +14,35 @@
 ```
 src/
   core/        # 纯 TOTP/恢复码/加密/错误（无 DSH 运行时依赖，独立可测）
-  host/        # host 半：TwoFactorService + 存储域 + 门户门 + HTTP 路由
+  host/        # host 半：types/store/service/gate/routes
   client/      # client 半：设置卡片 + 门覆盖层（dsh.client 声明）
 tests/
-  core/        # node:test 用例
+  core/        # T1/T4/I-3 用例
+  host/        # T2/T3/T5/T6/T7 用例（内存 store 假件 + 注入时钟）
 ```
 
 ## 开发
 
 ```bash
 npm install
-npm test          # 跑 core 层测试
-npm run build     # tsc 构建到 lib/
+npm test           # 跑全部测试（core + host，node:test + tsx）
+npm run build      # tsc 构建 host 半到 lib/
+npm run build:client  # tsc 构建 client 半到 lib/client/
 ```
+
+## HTTP 路由（host 半）
+
+| 路由 | 方法 | 说明 |
+| --- | --- | --- |
+| /api/2fa/status | GET | 返回 enabled / unlocked |
+| /api/2fa/provision | POST | 生成密钥 + otpauth URI（不落盘） |
+| /api/2fa/bind | POST | 绑定（校验确认码，写密文 + 恢复码哈希） |
+| /api/2fa/verify | POST | 验证动态码，通过则门置已过 |
+| /api/2fa/recovery | POST | 消费恢复码，通过则门置已过 |
+| /api/2fa/unbind | POST | 解绑（需当前码），清空 secret/哈希 |
+
+存储域：domain `two_factor`（v1，表 `enrollments`，key = enrollmentId）；后端 json。
+注：`defineDomain` 强制 domain/表名匹配 `/^[a-z][a-z0-9_]*$/`，故用下划线而非连字符（见 DL-009）。
 
 ## 安全边界（重要）
 

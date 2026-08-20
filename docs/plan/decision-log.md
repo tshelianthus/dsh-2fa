@@ -124,4 +124,20 @@
 **遗留（B 档，随 host/存储层落地）**：#5 防重放、#7 dsh.client 真实 inject 清单 + exports["./client"]、#8 剩余版本对齐。
 
 **验证**：npm test 30/30 绿、tsc 无错、npm pack 产物完整（12 files，含入口）。
+---
+
+## DL-009 | 2026-08-20 | 里程碑：存储层 + TwoFactorService + 门户门 + 路由 + client 半
+
+- **完成**：
+  - 存储层 store.ts（domain `two_factor` v1，表 `enrollments`，zod 记录 schema + `defineDomain` 声明 + 窄接口 `EnrollmentStore`）。
+  - TwoFactorService（bind/verify/unbind/recovery/status/provision）+ 防重放（进程内记录 (token, step)，窗口内重复码拒绝，审查 #5 落实）。
+  - 门户门 gate.ts（进程内 locked/unlocked 状态机 + guard() 抛 2FA_REQUIRED）。
+  - 路由 routes.ts（/api/2fa/{status,verify,recovery,provision,bind,unbind}）。
+  - host 入口 index.ts 接线（inject=[storageDomain, webServer]，apply 异步 open 域 + ctx.effect 关域 + provide 门句柄）。
+  - client 半：settings-card（settings.plugin.item，keyed by namespace）+ gate-overlay（shell.overlay）+ exports["./client"] + dsh.client.inject 真实清单（对标 dsh-client-ui-settings-plugins）。
+  - 测试 49/49 绿：T2 绑定（重复/无效密钥拒绝）、T3 验证（正确/错误/过期/未绑/防重放）、T5 解绑、T6 门、T7 审计、存储域声明。
+- **关键命名适配（重要）**：规划初稿 domain 名写作 `two-factor`，但 `defineDomain` 强制匹配 `UNIT_NAME_RE` `/^[a-z][a-z0-9_]*$/`（不接受连字符），且表名同样受限。落地为 `two_factor`（下划线），spec §2.5 已加注；这是结构化存储的硬约束，不是偏好。
+- **测试策略**：host 层测试用内存 `EnrollmentStore` 假件 + 可注入时钟（`now()`），无需真实 DSH 运行时；`twoFactorService` 依赖窄接口而非 Domain 手柄，使 T2–T7 在 CI 可跑。
+- **遗留**：真实 `dsh plugin add .` 安装 + 真浏览器走查（绑 QR→重启→过码→解绑→恢复码兜底）需在装有 DSH 的环境执行，本仓库无运行时。
+
 

@@ -1,13 +1,17 @@
 /**
- * dsh-2fa host 半插件入口（命名空间导出，禁 default export）。
- * 对应规范 §2.3 Config（7 字段）、§3.3.1 骨架。
+ * dsh-2fa host 半插件入口（命名空间导出，禁 default export，见 DL-003）。
  *
- * 当前状态：Config 校验 + 插件装载骨架。TwoFactorService / 存储域 / 门户门
- * 在后续里程碑接入（规划阶段三第 3-5 步）；注入面到那时再补真实服务清单。
+ * 职责：读取主密钥、打开存储域、装配 TwoFactorService + Gate、注册 /api/2fa/* 路由。
  */
 
 import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
+import { twoFactorDomainSpec, TwoFactorStore } from './host/store.js'
+import { TwoFactorService } from './host/service.js'
+import type { ServiceConfig } from './host/service.js'
+import { Gate } from './host/gate.js'
+import { registerTwoFactorRoutes } from './host/routes.js'
+import { DEFAULT_ENROLLMENT_ID } from './host/types.js'
 
 /** 插件名。 */
 export const name = 'dsh-2fa'
@@ -26,27 +30,77 @@ export const Config = Schema.object({
   recoveryCodeLength: Schema.number().min(6).max(16).step(1).default(8),
   /** 是否在登录失败时记录审计日志，默认 true。 */
   auditLogEnabled: Schema.boolean().default(true),
-  /** 绑定身份 id；单操作者默认 'default'（见决策 D-02）。 */
+  /** 绑定身份 id；单操作者默认 default（见决策 D-02）。 */
   enrollmentId: Schema.string().default('default'),
 })
 
 /** 配置类型（schemastery 校验后的输出类型）。 */
 export type ConfigType = ReturnType<typeof Config>
 
-/** host 侧依赖服务；随存储层/webserver 接入时补全真实清单（见 DL-003）。 */
-export const inject: string[] = []
+/** host 侧依赖服务：存储域 + webserver（见 DL-003 真实契约）。 */
+export const inject = ['storageDomain', 'webServer']
+
+/** Config → ServiceConfig 派生（totp / recovery / 身份）。 */
+export function toServiceConfig(config: ConfigType): ServiceConfig {
+  return {
+    totp: {
+      period: config.totpPeriod,
+      digits: config.totpDigits,
+      window: config.totpWindow,
+    },
+    recovery: {
+      count: config.recoveryCodesCount,
+      length: config.recoveryCodeLength,
+    },
+    issuer: 'DSH',
+    label: 'operator',
+    enrollmentId: config.enrollmentId || DEFAULT_ENROLLMENT_ID,
+    auditLogEnabled: config.auditLogEnabled,
+  }
+}
 
 /**
  * 插件启动。
- * 当前：校验配置已由 schemastery 完成，此处读取主密钥（DSH_2FA_KEY，缺失即报错）。
- * 真正的能力（TwoFactorService / 存储域 / 门户门）在后续里程碑接入。
+ * 1) 校验主密钥（DSH_2FA_KEY，缺失即同步抛错）；
+ * 2) 打开存储域（ctx.effect 挂 Domain.close）；
+ * 3) 装配 TwoFactorService + Gate 并注册路由。
  */
-export function apply(_ctx: Context, _config: ConfigType): void {
-  // 主密钥校验：不变式 I-3 依赖；缺失时启动即报错（见决策 D-04 / 审查 #11）。
+export async function apply(ctx: Context, config: ConfigType): Promise<void> {
   const masterSecret = process.env.DSH_2FA_KEY
   if (!masterSecret || masterSecret.length === 0) {
     throw new Error(
       '[dsh-2fa] DSH_2FA_KEY 环境变量缺失：TOTP 密钥与恢复码必须加密存储，请先设置主密钥再启动。',
     )
   }
+
+  const domain = await ctx.storageDomain.open(twoFactorDomainSpec)
+  ctx.effect(() => () => domain.close(), "dsh-2fa: storageDomain.close")
+
+  const store = new TwoFactorStore(domain)
+  const service = new TwoFactorService({
+    store,
+    config: toServiceConfig(config),
+    masterSecret,
+    audit: (failure) => {
+      ctx.logger("dsh-2fa").warn(
+        `2FA audit failure: code=${failure.code} at=${new Date(failure.at).toISOString()}`,
+      )
+    },
+  })
+  const gate = new Gate()
+
+  const removeRoutes = registerTwoFactorRoutes(ctx, service, gate)
+  ctx.effect(() => removeRoutes, "dsh-2fa: routes")
+
+  // 暴露运行句柄，供其他 host 服务 / 受保护能力在入口处调用 gate.guard()（G-1）。
+  const offProvide = ctx.provide('dsh-2fa', { service, gate })
+  ctx.effect(() => offProvide, 'dsh-2fa: provide')
 }
+
+// 补导出（供测试与消费者引用，不破坏命名空间导出契约）
+export { TwoFactorService } from './host/service.js'
+export { TwoFactorStore, twoFactorDomainSpec } from './host/store.js'
+export { Gate } from './host/gate.js'
+export { registerTwoFactorRoutes } from './host/routes.js'
+export { DEFAULT_ENROLLMENT_ID } from './host/types.js'
+export type { TwoFactorData } from './host/types.js'

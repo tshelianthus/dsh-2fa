@@ -83,8 +83,8 @@ export interface Config {
 
 | Slot 名称 | 用途 | 挂载方式 |
 | --- | --- | --- |
-| settings.security.item | 在“安全”设置页中插入 2FA 管理卡片 | 新增（若不存在则创建 settings.security 区段） |
-| login.2fa.verify | 在登录流程中插入 TOTP 验证输入框 | 新增，位于密码验证通过后 |
+| settings.security.item | 在“安全”设置页中插入 2FA 管理卡片 | 待上游新增；当前 fallback 挂 settings.plugin.item（见 D-01） |
+| shell.overlay | 未过门时全屏 2FA 验证覆盖层（输入 TOTP / 恢复码） | 已存在（ui-layout）；本插件作为 additive 列表项注册 |
 
 UI 样式约束：自有 CSS 必须以插件根类名（如 `.dsh-2fa-*`）或 `data-plugin-2fa` 属性隔离。
 
@@ -107,7 +107,9 @@ interface TwoFactorData {
 }
 ```
 
-存储形态：domain `two-factor`（version 1），单表 `enrollments`，key 为 `enrollmentId`（单操作者默认 `'default'`）。使用 `ctx.storageDomain.open(defineDomain(...))`，后端为 storage 的 json backend（详见 planning 决策 D-05）。
+存储形态：domain `two_factor`（version 1，实落名，见下注），单表 `enrollments`，key 为 `enrollmentId`（单操作者默认 `'default'`）。使用 `ctx.storageDomain.open(defineDomain(...))`，后端为 storage 的 json backend（详见 planning 决策 D-05）。
+
+> 命名注：规划/初稿写作 `two-factor`，但 `defineDomain` 强制 domain/表名匹配 `UNIT_NAME_RE`（`/^[a-z][a-z0-9_]*$/`，不接受连字符），故落地为 `two_factor`（见 DL-009）。
 
 ### 2.6 错误处理与日志规范
 
@@ -197,7 +199,7 @@ interface TwoFactorData {
 
 - **R-1**（必改，已回写）§2.5 \`encryptedSecret\` 注释 "base32" → "base64 密文"。
 - **R-2**（必改，已回写）§2.5 存储 Key：扁平 \`dsh-2fa:{userId}\` → domain/table（domain \`two-factor\`，表 \`enrollments\`），key \`{userId}\` → \`{enrollmentId}\`。
-- **R-3**（待落实）§2.4 两 slot 标注"待上游新增"，移除"位于密码验证通过后"。
+- **R-3**（已落实）§2.4 移除 login.2fa.verify 登录定位，改为 shell.overlay 门覆盖层；settings.security.item 标注"待上游新增"（fallback settings.plugin.item）。
 - **R-4**（必改，已回写）§1.1/§1.2 补充"DSH 无账户体系，2FA 以门户层 one-operator 门落地"。
 - **R-5**（必改，已回写）§2.2 F-02 前置条件改写："已完成主认证"不成立；`2fa_pending` 依存的 session 不存在，改为"门态（进程内 未过/已过）"。
 - **R-6**（必改，已回写）§2.1 F-02 "登录流程中拦截" → "进入/接管 DSH 前过门"。
