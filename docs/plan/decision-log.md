@@ -139,5 +139,24 @@
 - **关键命名适配（重要）**：规划初稿 domain 名写作 `two-factor`，但 `defineDomain` 强制匹配 `UNIT_NAME_RE` `/^[a-z][a-z0-9_]*$/`（不接受连字符），且表名同样受限。落地为 `two_factor`（下划线），spec §2.5 已加注；这是结构化存储的硬约束，不是偏好。
 - **测试策略**：host 层测试用内存 `EnrollmentStore` 假件 + 可注入时钟（`now()`），无需真实 DSH 运行时；`twoFactorService` 依赖窄接口而非 Domain 手柄，使 T2–T7 在 CI 可跑。
 - **遗留**：真实 `dsh plugin add .` 安装 + 真浏览器走查（绑 QR→重启→过码→解绑→恢复码兜底）需在装有 DSH 的环境执行，本仓库无运行时。
+---
+
+## DL-010 | 2026-08-20 | 门户门挂载点定案：tools 统一执行管线（guard / pre-execute）
+
+- **决策**：「门户门」的执行拦截点挂 DSH 的 `ToolRuntime` 统一工具分发管线（`ctx.tools`），不是 HTTP 层、不是 code-runtime 内部、不是 API 网关。
+- **依据（全球 checkout 源码走读，类型声明 + 实现双向核对）**：
+  1. `dsh-tools` 的 `ToolRuntime.execute` 是全部 20+ 工具（bash/fs/pwsh/subagent/web/workflow/ralph/…）的**唯一分发点**，每个工具都经 `ctx.tools.register(defineTool(...))` 进入同一条 pre-execute → guard → execute → post-execute 管线；run_code 是保留 transport 工具，其 SDK 子调用也会再次穿过该管线——一个 guard 全覆盖，不必逐工具枚举。
+  2. `dsh-code-runtime` 明言 "Runtimes know nothing about tools or sessions; consumers own those concerns"，内部无 hook，不在此拦。
+  3. 两个正交扩展点：`tools/pre-execute`（waterfall，allow/deny/ask，ask 走 `ctx.approval`）与 `ctx.tools.guard()`（同步单调 deny，不可被 force-allow）。官方背书：`dsh-tool-bash` 注释 "deployment policy belongs in tools/pre-execute"。
+  4. `dsh-user-approval`（`ctx.approval.request`）是「被问通道」非「门」：outcome 仅一次性 `allowed-once`，无「已过门」持续状态；且**只覆盖沙箱升级**（subagent/web/workflow/ralph 从不问审批）；`request()` 只能在 open turn 内调用。故门状态必须由 dsh-2fa 自己维护，approval 仅作可选的一次性问码通道复用。
+  5. 无 take-over 安全事件（"takeover" 均 client-UI 概念）；agent 层事件 `agent/created`/`disposed`/`pre-step`（waterfall 可 reject）/`turn-stopping` 可作门状态建/销与粗粒度门钩子，但精确门仍是 tools 管线。
+- **架构**：dsh-2fa host 半提供门状态服务（复用现有 `TwoFactorService` + `Gate`），拦截用 `ctx.tools.guard()` 硬门（未过门返回 reason）；交互验证走现有 HTTP `/api/2fa/verify`。
+- **先例**：同型「Policy 服务 + 复用已有管线」即 `dsh-permission-presets`。
+- **已拍板（2026-08-20 落地）**：
+  - **门状态 = 全局单开关**（整台 DSH 一个「未过/已过」，进程重启复位，与现有 `Gate` 一致；one-operator/单机单身份）；
+  - **拦截方式 = `ctx.tools.guard()` 硬门**（同步单调 deny）：未过门返回 `2FA_REQUIRED: 未通过门户验证`，过门/未启用 2FA 返回 `undefined` 放行；
+  - **验证交互走现有 HTTP `/api/2fa/verify`**（不引入 approval、不做 per-agent）。
+  - 落地：`@deepseek-ai/dsh-tools`（peer + dev）、`src/host/guard.ts` 纯函数 `decideGate`/`makeGuard`、`src/index.ts` inject 增 `tools` 并在 `apply()` 注册 guard、`tests/host/guard.test.ts`（TF 三分支）。验证 `npm test` 53/53、host/client tsc + build 全绿。
+
 
 
