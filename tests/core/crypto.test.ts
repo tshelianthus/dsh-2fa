@@ -4,15 +4,16 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { encrypt, decrypt, deriveKey, canDecrypt } from '../../src/core/crypto.js'
+import { encrypt, decrypt, deriveKey, canDecrypt, readHeader } from '../../src/core/crypto.js'
 import { ERROR_SPECS, TwoFactorError, err } from '../../src/core/errors.js'
 
-test('密钥派生为 32 字节且确定性', () => {
-  const k1 = deriveKey('secret-a')
-  const k2 = deriveKey('secret-a')
+test('密钥派生为 32 字节且确定性（同盐同参）', () => {
+  const salt = Buffer.from('00112233445566778899aabbccddeeff', 'hex')
+  const k1 = deriveKey('secret-a', salt, 100)
+  const k2 = deriveKey('secret-a', salt, 100)
   assert.equal(k1.length, 32)
   assert.ok(k1.equals(k2))
-  assert.ok(!deriveKey('secret-a').equals(deriveKey('secret-b')))
+  assert.ok(!deriveKey('secret-a', salt, 100).equals(deriveKey('secret-b', salt, 100)))
 })
 
 test('加密→解密往返一致', () => {
@@ -63,3 +64,24 @@ test('TwoFactorError 携带 code/status/提示', () => {
   assert.equal(e.httpStatus, 401)
   assert.equal(e.message, '验证码无效，请重新输入')
 })
+
+test('空主密钥：deriveKey 不抛错（空串由 host 层拦截）', () => {
+  const salt = Buffer.from('0000000000000000', 'hex')
+  const k = deriveKey('', salt, 100)
+  assert.equal(k.length, 32)
+})
+
+test('密钥轮换：新密钥无法解旧密文，readHeader 报告版本/迭代', () => {
+  const ct = encrypt('secret-value', 'old-master')
+  const h = readHeader(ct)
+  assert.equal(h.version, 1)
+  assert.ok(h.iterations > 0)
+  assert.equal(canDecrypt(ct, 'new-master'), false)
+  assert.equal(decrypt(ct, 'old-master'), 'secret-value')
+})
+
+test('readHeader 拒绝畸形密文', () => {
+  assert.throws(() => readHeader('garbage'))
+  assert.throws(() => readHeader('1:0:aa:bb:cc:dd'))
+})
+

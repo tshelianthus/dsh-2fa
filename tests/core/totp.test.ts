@@ -102,3 +102,36 @@ test('isValidSecret 拒绝空/垃圾输入', () => {
   assert.equal(isValidSecret('not base32!!!'), false)
   assert.equal(isValidSecret(''), false)
 })
+
+test('verifyOrThrow 区分过期码（漂移超窗 → 2FA_EXPIRED_CODE）', () => {
+  const s = generateSecret()
+  const t = 1_700_000_000
+  // 取未来较远一步的正确码（超出 window=1 很多），期望判"过期"而非"无效"
+  const far = codeAt(s, P, t + 10 * P.period)
+  const thrown = (() => {
+    try {
+      verifyOrThrow(s, P, far, t)
+      return null
+    } catch (e) {
+      return e
+    }
+  })()
+  assert.ok(thrown instanceof TwoFactorError)
+  assert.equal((thrown as TwoFactorError).code, '2FA_EXPIRED_CODE')
+})
+
+test('verifyOrThrow 非数字 token → 2FA_INVALID_CODE', () => {
+  const s = generateSecret()
+  const t = 1_700_000_000
+  const thrown = (() => {
+    try {
+      verifyOrThrow(s, P, 'abc123', t)
+      return null
+    } catch (e) {
+      return e
+    }
+  })()
+  assert.ok(thrown instanceof TwoFactorError)
+  assert.equal((thrown as TwoFactorError).code, '2FA_INVALID_CODE')
+})
+

@@ -86,10 +86,11 @@ export function verify(
 }
 
 /**
- * 校验动态码；失败时区分「无效」与「过期」。
- * 规范 §2.6：窗口内错误 → 2FA_INVALID_CODE；窗口外（时间漂移超出）→ 2FA_EXPIRED_CODE。
- * 简化口径：token 不匹配一律 2FA_INVALID_CODE；只有当 token 形如 6 位数字但漂移超窗
- * 时才可能判过期——本实现保守地一律返回 INVALID，由上层按需细化。
+ * 校验动态码；失败时区分「无效」与「过期」（审查 #6，规范 §2.6）。
+ * 判定：
+ *  - token 无法解析为非空数字串 → 2FA_INVALID_CODE；
+ *  - token 是合法数字串但漂移超窗（无论扩大窗口都得不到 delta）→ 2FA_EXPIRED_CODE；
+ *  - token 是合法数字串、漂移在窗口内却仍不匹配 → 2FA_INVALID_CODE。
  */
 export function verifyOrThrow(
   secret: string,
@@ -97,11 +98,42 @@ export function verifyOrThrow(
   token: string,
   timestampSec: number,
 ): number {
+  // token 非纯数字 → 明确是"码错"
+  if (!/^\d+$/.test(token)) {
+    throw err('2FA_INVALID_CODE')
+  }
   const delta = verify(secret, params, token, timestampSec)
   if (delta === null) {
+    // 数字串但不匹配：探测是否因时间漂移超窗所致
+    if (isDriftBeyondWindow(secret, params, token, timestampSec)) {
+      throw err('2FA_EXPIRED_CODE')
+    }
     throw err('2FA_INVALID_CODE')
   }
   return delta
+}
+
+/**
+ * 探测 token 是否为"某一步的正确码、但漂移超出 ±window"。
+ * 用放宽的探测窗口（额外 `PROBE_EXTRA_STEPS` 步）重算；若在放宽窗口内命中，
+ * 说明该码是若干步前的正确码、已过当前允许窗口 → 判过期；否则判无效。
+ * 语义边界：漂移超过 PROBE_EXTRA_STEPS 的旧码不再区分，一并按无效处理（保守）。
+ */
+const PROBE_EXTRA_STEPS = 20
+
+function isDriftBeyondWindow(
+  secret: string,
+  params: TotpParams,
+  token: string,
+  timestampSec: number,
+): boolean {
+  const probe = verify(
+    secret,
+    { ...params, window: params.window + PROBE_EXTRA_STEPS },
+    token,
+    timestampSec,
+  )
+  return probe !== null
 }
 
 /** 生成一个供 client 半渲染二维码的 otpauth:// URI。 */

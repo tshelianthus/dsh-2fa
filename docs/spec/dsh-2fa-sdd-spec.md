@@ -1,6 +1,6 @@
 # dsh-2fa 插件 SSD 开发规范
 
-版本: v1.0.0 | 状态: Draft | 更新: 2026-08-20
+版本: v1.1.0 | 状态: Draft | 更新: 2026-08-20
 
 ## 1. 概述
 
@@ -17,7 +17,7 @@
 ### 1.2 核心职责
 
 1. 启用/禁用 2FA：允许用户在设置页中为账户绑定/解绑 TOTP 身份验证器。
-2. 登录二次验证：在用户通过主认证（密码/OAuth）后，拦截请求并要求输入 TOTP 动态码。
+2. 门户二次验证：在进入/接管 DSH 的入口前要求通过 TOTP 门（one-operator 门，进程内未过/已过单开关）。
 3. 恢复码管理：绑定成功后生成并展示一组备用恢复码，供用户丢失设备时使用。
 4. 配置管理：提供可配置的 TOTP 参数（如有效期、位数等）。
 
@@ -30,7 +30,7 @@
 | 功能 ID | 功能名称 | 优先级 | 描述 |
 | --- | --- | --- | --- |
 | F-01 | 绑定 TOTP | P0 | 用户在设置页扫描二维码，将 TOTP 密钥绑定至账户 |
-| F-02 | 验证 TOTP | P0 | 登录流程中拦截请求，校验用户输入的 6 位动态码 |
+| F-02 | 验证 TOTP | P0 | 进入/接管 DSH 前过门：校验操作者输入的 6 位动态码 |
 | F-03 | 解绑 TOTP | P0 | 用户通过当前验证码解绑已绑定的 TOTP |
 | F-04 | 恢复码生成 | P1 | 绑定成功后生成 10 个 8 位恢复码，展示一次后加密存储 |
 | F-05 | 恢复码验证 | P1 | 允许用户使用任一未使用的恢复码完成二次验证 |
@@ -40,22 +40,22 @@
 
 #### 2.2.1 前置条件 (Preconditions)
 
-- F-01（绑定）: 用户已登录 DSH；当前账户未绑定 TOTP。
-- F-02（验证）: 用户已完成主认证（密码/OAuth）；当前账户已绑定 TOTP；session 中标记 `2fa_pending=true`。
+- F-01（绑定）: 操作者已进入 DSH；当前身份未绑定 TOTP。
+- F-02（验证）: 当前身份已绑定 TOTP；门处于"未过"态（进程内状态，重启复位）。
 - F-03（解绑）: 用户已登录；当前账户已绑定 TOTP；用户提供有效验证码。
 - F-04（恢复码生成）: 用户完成 TOTP 绑定验证后自动触发。
 
 #### 2.2.2 后置条件 (Postconditions)
 
 - F-01: 用户账户的 `2fa_secret` 字段写入加密后的 TOTP 密钥；`2fa_enabled` 设为 true；生成恢复码并存储哈希值。
-- F-02: 验证通过后，session 中 `2fa_pending` 标记清除；用户获得完整访问权限。
+- F-02: 验证通过后，门态置"已过"（进程内）；操作者获得入口放行。
 - F-03: `2fa_enabled` 设为 false；`2fa_secret` 清空；所有恢复码失效。
 - F-04: 恢复码以哈希形式存入存储，明文仅展示一次。
 
 #### 2.2.3 不变式 (Invariants)
 
 - 一个账户在同一时刻只能绑定一个 TOTP 密钥。
-- 已启用 2FA 的账户，任何需要认证的请求都必须在 session 中携带 `2fa_verified=true` 标记。
+- 已启用 2FA 时，入口在门未过（进程内）时不得放行受保护能力；过门后放行。
 - TOTP 密钥和恢复码哈希必须加密存储，永不以明文持久化。
 
 ### 2.3 配置规范（Config Schema）
@@ -94,7 +94,7 @@ UI 样式约束：自有 CSS 必须以插件根类名（如 `.dsh-2fa-*`）或 `
 
 ```typescript
 interface TwoFactorData {
-  /** 加密后的 TOTP 密钥 (base32) */
+  /** 加密后的 TOTP 密钥（AES-256-GCM 密文，含 KDF 头，base64） */
   encryptedSecret: string
   /** 是否已启用 2FA */
   enabled: boolean
@@ -107,7 +107,7 @@ interface TwoFactorData {
 }
 ```
 
-存储 Key: `dsh-2fa:{userId}`
+存储形态：domain `two-factor`（version 1），单表 `enrollments`，key 为 `enrollmentId`（单操作者默认 `'default'`）。使用 `ctx.storageDomain.open(defineDomain(...))`，后端为 storage 的 json backend（详见 planning 决策 D-05）。
 
 ### 2.6 错误处理与日志规范
 
@@ -118,6 +118,7 @@ interface TwoFactorData {
 | 未绑定 2FA 但要求验证 | 2FA_NOT_ENABLED | 400 | "该账户未启用两步验证" |
 | 恢复码无效/已使用 | 2FA_INVALID_RECOVERY | 401 | "恢复码无效或已被使用" |
 | 绑定 TOTP 失败 | 2FA_ENROLL_FAILED | 500 | "绑定失败，请重试" |
+| 未通过门户验证 | 2FA_REQUIRED | 401 | "未通过门户验证" |
 
 日志规范：所有 2FA 验证失败事件需记录审计日志（含时间、用户、IP、失败原因）；验证成功可选择性记录。
 
@@ -138,7 +139,7 @@ interface TwoFactorData {
 2. 绑定流程测试：正常绑定、重复绑定拒绝、无效密钥拒绝。
 3. 验证流程测试：正确码通过、错误码拒绝、过期码拒绝。
 4. 恢复码测试：生成、验证、一次性使用、用完即失效。
-5. 集成测试：完整登录流程（主认证 → 2FA 拦截 → 验证通过 → 获得完整权限）。
+5. 集成测试：完整进门流程（进入 → 门拦截 → TOTP 验证通过 → 入口放行）。
 
 ### 3.3 阶段三：实现（按功能迭代）
 
@@ -147,7 +148,7 @@ interface TwoFactorData {
 3. 后端服务：实现 TwoFactorService，提供绑定、验证、解绑、恢复码管理能力。
 4. HTTP 路由：挂载 /api/2fa/* 路由。
 5. Client 端 UI：注入设置页组件和登录验证组件。
-6. 登录流程拦截：在认证流程中插入 2FA 检查点。
+6. 门户门拦截：在入口处插入 2FA 检查点（进程内门态）。
 
 ### 3.4 阶段四：验证
 
@@ -181,7 +182,7 @@ interface TwoFactorData {
 
 ## 5. 核查附录（2026-08-20，规划阶段产出）
 
-> 本附录由实施规划阶段对真实 DSH 代码库（已安装 @deepseek-ai/dsh-* 包）的核查产生。正文保持原样；修订 R-1…R-7 待 Owner 确认后回写正文，届时本附录移除。
+> 本附录由实施规划阶段对真实 DSH 代码库（已安装 @deepseek-ai/dsh-* 包）的核查产生。修订 R-1/R-2/R-4/R-5/R-6/R-7 已于 2026-08-20 回写正文；R-3（slot 标注待上游新增）随 client 半实现时落实。
 
 ### 5.1 决定性发现
 
@@ -192,15 +193,15 @@ interface TwoFactorData {
 3. dsh-host-webserver 是纯 HTTP route carrier（register exact/prefix），无认证中间件、无 session cookie、无 login 端点。
 4. dsh-user-approval 是 one-shot 审批 seam，非用户登录。
 
-### 5.2 待回写的修订（R-1…R-7）
+### 5.2 修订清单（R-1…R-7，已回写）
 
-- **R-1**（必改）§2.5 \`encryptedSecret\` 注释 "base32" → "base64 密文"。
-- **R-2**（必改）§2.5 存储 Key：扁平 \`dsh-2fa:{userId}\` → domain/table（domain \`two-factor\`，表 \`enrollments\`），key \`{userId}\` → \`{enrollmentId}\`。
-- **R-3**（必改）§2.4 两 slot 标注"待上游新增"，移除"位于密码验证通过后"。
-- **R-4**（必改）§1.1 补充"DSH 无账户体系，2FA 以动作级 step-up 落地"。
-- **R-5**（必改）§2.2 F-02 前置条件改写："已完成主认证"不成立；\`2fa_pending\` 依存的 session 不存在，改为"高危动作挑战状态（内存态）"。
-- **R-6**（建议）§2.1 F-02 "登录流程中拦截" → "高危动作执行前挑战"。
-- **R-7**（建议）§2.6 错误表增加 \`2FA_REQUIRED\`（401）"动作需二验未提供"。
+- **R-1**（必改，已回写）§2.5 \`encryptedSecret\` 注释 "base32" → "base64 密文"。
+- **R-2**（必改，已回写）§2.5 存储 Key：扁平 \`dsh-2fa:{userId}\` → domain/table（domain \`two-factor\`，表 \`enrollments\`），key \`{userId}\` → \`{enrollmentId}\`。
+- **R-3**（待落实）§2.4 两 slot 标注"待上游新增"，移除"位于密码验证通过后"。
+- **R-4**（必改，已回写）§1.1/§1.2 补充"DSH 无账户体系，2FA 以门户层 one-operator 门落地"。
+- **R-5**（必改，已回写）§2.2 F-02 前置条件改写："已完成主认证"不成立；`2fa_pending` 依存的 session 不存在，改为"门态（进程内 未过/已过）"。
+- **R-6**（必改，已回写）§2.1 F-02 "登录流程中拦截" → "进入/接管 DSH 前过门"。
+- **R-7**（已回写）§2.6 错误表增加 `2FA_REQUIRED`（401）"未通过门户验证"。
 
 ### 5.3 范围决策（对应规划 D-00，v1.2 已定）
 

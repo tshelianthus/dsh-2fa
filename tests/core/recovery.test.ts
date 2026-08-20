@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import {
   generateRecoveryCodes,
   consumeRecoveryCode,
-  DEFAULT_RECOVERY_PARAMS,
+  resolveParams,
   type RecoveryParams,
 } from '../../src/core/recovery.js'
 import { TwoFactorError } from '../../src/core/errors.js'
@@ -87,3 +87,17 @@ test('全部用尽后拒绝（用完即失效）', async () => {
   assert.ok(thrown instanceof TwoFactorError)
   assert.equal((thrown as TwoFactorError).code, '2FA_INVALID_RECOVERY')
 })
+
+test('非法参数：count/length 非正整数抛错', () => {
+  assert.throws(() => resolveParams({ count: 0 }))
+  assert.throws(() => resolveParams({ length: 0 }))
+  assert.throws(() => resolveParams({ count: -1 }))
+})
+
+test('缺省参数合并默认值', () => {
+  const p = resolveParams(undefined)
+  assert.equal(p.count, 10)
+  assert.equal(p.length, 8)
+  assert.equal(p.bcryptRounds, 10)
+})
+

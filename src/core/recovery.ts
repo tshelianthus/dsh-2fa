@@ -22,7 +22,7 @@ export interface RecoveryParams {
   bcryptRounds?: number
 }
 
-export const DEFAULT_RECOVERY_PARAMS: RecoveryParams = {
+export const DEFAULT_RECOVERY_PARAMS: Readonly<Required<RecoveryParams>> = {
   count: 10,
   length: 8,
   bcryptRounds: 10,
@@ -30,16 +30,40 @@ export const DEFAULT_RECOVERY_PARAMS: RecoveryParams = {
 
 /** RFC 4648 base32 字母表（无易混淆字符，适合人工誊写）。 */
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+// 字母表长度 32（2^5），是 2 的幂，本就无取模偏置；但为通用性仍用 rejection sampling（审查 #10）。
+const _ALPHA_LEN = CODE_ALPHABET.length
 
 function randomCode(length: number): string {
   const bytes = new Uint8Array(length)
-  // 用 crypto 安全随机
   randomFillSync(bytes)
   let s = ''
   for (let i = 0; i < length; i++) {
-    s += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length]
+    // rejection sampling：拒绝会引入偏置的字节
+    let b = bytes[i]
+    const limit = 256 - (256 % _ALPHA_LEN)
+    while (b >= limit) {
+      const extra = new Uint8Array(1)
+      randomFillSync(extra)
+      b = extra[0]
+    }
+    s += CODE_ALPHABET[b % _ALPHA_LEN]
   }
   return s
+}
+
+/** 解析并合并默认参数；非法参数（count/length 非正整数）抛错（审查 #9）。 */
+export function resolveParams(input: Partial<RecoveryParams> | undefined): Required<RecoveryParams> {
+  const merged: Required<RecoveryParams> = { ...DEFAULT_RECOVERY_PARAMS, ...(input ?? {}) }
+  if (!Number.isInteger(merged.count) || merged.count <= 0) {
+    throw new Error('recovery: count must be a positive integer')
+  }
+  if (!Number.isInteger(merged.length) || merged.length <= 0) {
+    throw new Error('recovery: length must be a positive integer')
+  }
+  if (!Number.isInteger(merged.bcryptRounds) || merged.bcryptRounds <= 0) {
+    throw new Error('recovery: bcryptRounds must be a positive integer')
+  }
+  return merged
 }
 
 /**
@@ -47,15 +71,15 @@ function randomCode(length: number): string {
  * 返回 { plain, hashes }，其中 plain 仅此一次出现（调用方负责只在绑定成功时展示一次）。
  */
 export async function generateRecoveryCodes(
-  params: RecoveryParams,
+  params?: Partial<RecoveryParams>,
 ): Promise<{ plain: string[]; hashes: string[] }> {
-  const rounds: number = params.bcryptRounds ?? DEFAULT_RECOVERY_PARAMS.bcryptRounds!
+  const { count, length, bcryptRounds } = resolveParams(params)
   const plain: string[] = []
   const hashes: string[] = []
-  for (let i = 0; i < params.count; i++) {
-    const code = randomCode(params.length)
+  for (let i = 0; i < count; i++) {
+    const code = randomCode(length)
     plain.push(code)
-    hashes.push(await bcrypt.hash(code, rounds))
+    hashes.push(await bcrypt.hash(code, bcryptRounds))
   }
   return { plain, hashes }
 }

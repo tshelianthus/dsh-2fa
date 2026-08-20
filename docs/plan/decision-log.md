@@ -14,6 +14,7 @@
 - **替代方案**：路径 B（动作级，挂 dsh-user-approval seam）、路径 C（纯 TOTP 工具包）。均保留为未来可复用的内核。
 
 ---
+
 ## DL-002 | 2026-08-20 | 插件形态：正常 Cordis 插件（非动态包）
 
 - **决策**：以**正常插件**形态开发（package.json + 命名空间导出 name/inject/apply + dsh.client 声明 client 半），目标是用 dsh plugin add . 可持久安装。
@@ -24,6 +25,7 @@
 - **影响**：骨架按正常插件架构；不使用 cordis_define。
 
 ---
+
 ## DL-003 | 2026-08-20 | 双半在正常插件里的真实契约（骨架关键纠正）
 
 核查确认：一个包同时是 host 插件 + client 半，靠 package.json 两个字段区分：
@@ -36,6 +38,16 @@
   - 骨架含 package.json（含 dsh.client）、tsconfig.json；**不含** cordis.patch.yml / dsh.bundle（那是 bundle 的事）；
   - host 半必须命名空间导出，禁止 default export；
   - client 半的 inject 面待实现 client 时按真实 client 服务清单填写（先占位 platform: web）。
+
+---
+
+## DL-004 | 2026-08-20 | 测试框架：node:test（内置），不引 jest/vitest
+
+- **决策**：core 层 TDD 用 Node 内置 node:test + node:assert，TypeScript 用 tsx 直跑，不引入 jest/vitest。
+- **理由**：core 层无 DSH 运行时依赖，node:test 零依赖、零配置，符合"先红后绿、独立可测"的最小起点；避免为纯算法层引入重量级测试框架。
+- **影响**：devDependencies 含 typescript + tsx，测试放包内 tests/ 目录，CI 跑 node --test。
+- **替代方案**：vitest（更快 DX，但多一层依赖）；留待 host/client 层需 mock DSH 运行时再评估。
+
 ---
 
 ## DL-005 | 2026-08-20 | 测试/构建工具链最终定案
@@ -64,11 +76,52 @@
   - client 半（settings-card / gate-overlay）。
 - **依赖落实**：otpauth@9、bcryptjs（纯 JS，规避原生构建）、tsx、typescript、@types/node。schemastery 未装（存储层需要，届时追加）。
 
+---
+
+## DL-007 | 2026-08-20 | 代码审查结论与处置（针对 commit e3df01a）
+
+外部审查提出 12 条，逐条核实**全部属实**。处置分三档：
+
+### A. 立即修复（本轮，core 层自洽 + 包入口可被 import）
+
+- **#1 包入口缺失**：补 src/index.ts（命名空间导出 name/Config/inject/apply）→ 该条与 #2 合并处理。
+- **#2 host 插件本体缺失**：补 src/index.ts + Config（7 字段，schemastery）。
+- **#3 KDF 过弱**：crypto.ts 改用 PBKDF2（node:crypto 内置，无新依赖；scrypt 内存限制在 host 半要评估），加随机盐，密文固化 KDF 参数。
+- **#4 密文头缺 KDF 参数**：密文格式改为 version:iterations:salt:iv:tag:data，支持后续密钥轮换识别。
+- **#6 2FA_EXPIRED_CODE 死码**：verifyOrThrow 区分「token 格式非法/不匹配」vs「漂移超窗」，超窗抛 2FA_EXPIRED_CODE。
+- **#9 参数无默认值**：RecoveryParams 拆成 Required 参数，generateRecoveryCodes 接受 Partial 合并默认；count/length 校验正整数。
+- **#10 randomCode 取模偏置**：改 rejection sampling（拒绝 >= floor(256/len)*len 的字节）。
+- **#12 规范正文漂移**：R-1/R-2/R-5 立即回写 docs/spec 正文（base64、domain/table、门语义）；其余 R 与实现同步时回写。
+
+### B. 随 host/存储层落地时修（下一里程碑，需真实 DSH 运行时）
+
+- **#5 TOTP 防重放**：core 不持有状态，防重放必须在存储/门层记 (token,step)；核心层先导出 verify 的步偏移（已返回 delta），并在 totp.ts 注释固化契约。暂缓，待 store.ts。
+- **#7 dsh.client 空占位**：需先确定真实 client 服务清单（对标 dsh-client-ui-settings-plugins）+ exports["./client"]；随 client 半实现时补。
+- **#8 依赖分类/版本**：待宿主插件真正 inject 各服务时再定 peer vs dep；@types/node@26/typescript@7 版本对标 DSH 生态需实测 tsc 兼容，先降 @types/node 到与 DSH 运行时一致的大版本以减小漂移。
+
+### C. 测试补充（本轮，跟随 A 修复）
+
+- **#11 补负路径**：crypto 空密钥/轮换、recovery count=0/length=0、errors 全码表；DSH_2FA_KEY 启动抛错的用例待 host 层（注释承诺点）落地时补。
+
+**结论**：审查成立。阻断 #1/#2 属实且必须修——上轮我过早宣称"骨架完成"，实际漏了插件本体导出，属范围收缩过度。修正后补测 + commit。
 
 ---
-## DL-004 | 2026-08-20 | 测试框架：node:test（内置），不引 jest/vitest
 
-- **决策**：core 层 TDD 用 Node 内置 node:test + node:assert，TypeScript 用 tsx 直跑，不引入 jest/vitest。
-- **理由**：core 层无 DSH 运行时依赖，node:test 零依赖、零配置，符合"先红后绿、独立可测"的最小起点；避免为纯算法层引入重量级测试框架。
-- **影响**：devDependencies 含 typescript + tsx（可选），测试放包内 tests/ 目录，CI 跑 `node --test`。
-- **替代方案**：vitest（更快 DX，但多一层依赖）；留待 host/client 层需 mock DSH 运行时再评估。
+## DL-008 | 2026-08-20 | 审查修复落账（DL-007 的 A/C 档执行结果）
+
+对 commit e3df01a 的 12 条审查意见，A（立即修）+ C（补测）档已全部落地：
+
+- **#1/#2 插件入口 + 本体**：新增 src/index.ts，命名空间导出 name/Config/inject/apply，Config 用 schemastery 声明 7 字段（含 enrollmentId，见 §2.3 + 决策 D-02）。lib/index.js 已可被 import（node 验证 name/Config/inject/apply 齐全）。npm pack 产物含入口。
+- **#3 KDF**：crypto.ts 改为 PBKDF2-SHA256（210k 迭代）+ 随机盐，弃裸 SHA-256。
+- **#4 密文头**：格式 version:iterations:salt:iv:tag:data，新增 readHeader() 供密钥轮换识别。
+- **#6 死码**：verifyOrThrow 区分「非数字/窗口内不匹配 → INVALID」vs「漂移超窗 → EXPIRED」，新增 PROBE_EXTRA_STEPS=20 探测窗口；补 2 条测试。
+- **#9 参数默认**：RecoveryParams 拆 Required + resolveParams(input?) 合并默认，count/length/bcryptRounds 校验正整数；generateRecoveryCodes 改为接受 Partial。
+- **#10 偏置**：randomCode 改 rejection sampling（字母表 32 为 2 的幂本无偏置，但通用化处理）。
+- **#11 补测**：crypto 空密钥/轮换/readHeader 畸形；recovery count=0/length=0；totp 过期 vs 无效。测试 23→30 全绿。
+- **#12 规范回写**：R-1/R-2/R-4/R-5/R-6/R-7 已回写 docs/spec 正文（base64 密文、domain/table、门语义、2FA_REQUIRED），spec 版本升 v1.1.0；R-3 待 client 半实现时落实。
+- **#8 部分**：@types/node 26→24（对齐 runtime v24）；typescript@7 保留观察（schemastery 类型已在 tsc 下通过）；cordis/schemastery 入 dependencies。
+
+**遗留（B 档，随 host/存储层落地）**：#5 防重放、#7 dsh.client 真实 inject 清单 + exports["./client"]、#8 剩余版本对齐。
+
+**验证**：npm test 30/30 绿、tsc 无错、npm pack 产物完整（12 files，含入口）。
+

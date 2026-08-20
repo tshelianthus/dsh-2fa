@@ -31,12 +31,13 @@
     "test:core": "tsx --test tests/core/*.test.ts"
   },
   "dependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/schemastery": "^3.18.1",
     "bcryptjs": "^3.0.3",
     "otpauth": "^9.5.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/schemastery": "*"
+    "@deepseek-ai/cordis": "^4.0.1"
   },
   "dsh": {
     "client": {
@@ -45,7 +46,7 @@
     }
   },
   "devDependencies": {
-    "@types/node": "^26.2.0",
+    "@types/node": "^24.0.0",
     "tsx": "^4.23.12",
     "typescript": "^7.0.2"
   },
